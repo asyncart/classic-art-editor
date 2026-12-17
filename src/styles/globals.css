@@ -2,6 +2,41 @@
 @tailwind components;
 @tailwind utilities;
 
+:root {
+  --surface: 250 250 250;
+  --surface-raised: 255 255 255;
+  --surface-sunken: 240 240 241;
+  --border: 228 228 231;
+  --border-strong: 208 208 213;
+  --text: 17 17 19;
+  --text-muted: 104 104 111;
+  --text-inverse: 255 255 255;
+  --accent: 73 57 255;
+  --accent-hover: 55 43 209;
+  --danger: 197 53 53;
+  --success: 31 157 110;
+}
+
+.dark {
+  --surface: 11 11 14;
+  --surface-raised: 23 23 28;
+  --surface-sunken: 10 10 13;
+  --border: 42 42 49;
+  --border-strong: 60 60 69;
+  --text: 242 242 244;
+  --text-muted: 156 156 166;
+  --text-inverse: 11 11 14;
+  --accent: 139 127 255;
+  --accent-hover: 167 156 255;
+  --danger: 224 96 90;
+  --success: 95 206 158;
+}
+
+/* Note: box-shadows (e.g. shadow-soft-drop) barely read on near-black dark
+   surfaces. The `border` token above is available for components to pair
+   with `border-border` in dark mode as needed — this is a component-level
+   concern handled in later restyle stages, not solved globally here. */
+
 input {
   @apply block w-full h-10 text-sm bg-transparent rounded-md transition px-3 border shadow-sm;
 }
@@ -15,9 +50,49 @@ details summary::marker {
 }
 
 .btn {
-  @apply text-sm font-bold py-2.5 rounded-md transition disabled:opacity-50 disabled:pointer-events-none;
+  @apply text-sm font-bold py-2.5 px-4 rounded-lg transition disabled:opacity-50 disabled:pointer-events-none;
 }
 
-.btn-black {
-  @apply text-white hover:text-black bg-black hover:bg-transparent border border-black;
+.btn-primary {
+  @apply btn bg-accent text-text-inverse hover:bg-accent-hover;
+}
+
+.btn-secondary {
+  @apply btn border border-border-strong text-text hover:bg-surface-sunken;
+}
+
+.btn-ghost {
+  @apply btn text-text hover:bg-surface-sunken;
+}
+
+/* Indeterminate progress bar used by ArtworkLoader (Stage 4) and the
+   pre-provider static loading shell in app.tsx. Pure CSS so it can run
+   before React/hook state exists. */
+@keyframes artwork-loader-progress {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(250%);
+  }
+}
+
+.artwork-loader-progress-track {
+  position: relative;
+  overflow: hidden;
+}
+
+.artwork-loader-progress-track::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  width: 40%;
+  background: rgba(255, 255, 255, 0.6);
+  animation: artwork-loader-progress 1.6s ease-in-out infinite;
+}
+
+/* The URL-rendered marker hides all site chrome before hydration as well.
+   The artwork viewport uses its full bounds; leaving restores the header. */
+body:has([data-artwork-fullscreen='true']) [data-site-header] {
+  display: none;
 }

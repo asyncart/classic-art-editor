@@ -2,7 +2,7 @@ import v1Abi from '@/abis/v1Abi';
 import v2Abi from '@/abis/v2Abi';
 import { Modal } from '@/components/common/modal';
 import Spinner from '@/components/common/spinner';
-import { V1_CONTRACT_ADDRESS, V2_CONTRACT_ADDRESS } from '@/config';
+import { V1_CONTRACT_ADDRESS, __PROD__ } from '@/config';
 import { LayerArtNFTMetadata } from '@/types/shared';
 import { getErrorMessage } from '@/utils/common';
 import {
@@ -13,9 +13,14 @@ import {
 import dynamic from 'next/dynamic';
 import { FormEvent, useEffect, useState } from 'react';
 import { CheckCircle } from 'react-feather';
-import { Address } from 'viem';
+import { Address, getContract } from 'viem';
 import { useWalletClient } from 'wagmi';
-import { getContract } from 'wagmi/actions';
+import Image from 'next/image';
+import { publicClient } from '@/utils/rpcClient';
+import {
+  resolveLayerContract,
+  getAbiForAddress,
+} from '@/utils/contract-helpers';
 
 const Confetti = dynamic(() => import('react-confetti'), { ssr: false });
 
@@ -65,19 +70,23 @@ function FormScreen({ onSubmit }: FormScreenProps) {
     // @ts-ignore
     const tokenId = Number(e.target.tokenId.value);
     // @ts-ignore
-    const tokenAddress = e.target.tokenAddress.value as Address;
-    // @ts-ignore
     setCustomIPFSGateway(e.target.ipfsGatewayURL.value);
 
-    const contract = getContract({
-      address: tokenAddress,
-      abi: tokenAddress === V1_CONTRACT_ADDRESS ? v1Abi : v2Abi,
-    });
-
     try {
-      const tokenURI = await contract.read.tokenURI([BigInt(tokenId)]);
-      // V1 contract won't fail for non existent token, it will just return an empty string.
-      if (!tokenURI) throw new Error('URI query for nonexistent token');
+      const result = await resolveLayerContract(tokenId, publicClient);
+
+      if (!result) {
+        // Force error flow
+        throw new Error('URI query for nonexistent token');
+      }
+
+      const { contractAddress, tokenURI } = result;
+
+      const contract = getContract({
+        address: contractAddress,
+        abi: getAbiForAddress(contractAddress),
+        client: publicClient,
+      });
 
       // controlTokens exist for layers, this means it's layer token
       const controlTokens = await contract.read
@@ -85,7 +94,7 @@ function FormScreen({ onSubmit }: FormScreenProps) {
         .catch(() => null);
 
       if (!controlTokens) throw new Error('URI query for nonexistent token');
-      onSubmit({ tokenAddress, tokenId, tokenURI });
+      onSubmit({ tokenAddress: contractAddress, tokenId, tokenURI });
     } catch (error) {
       const message = getErrorMessage(error);
       const is404 = message.includes('URI query for nonexistent token');
@@ -95,22 +104,6 @@ function FormScreen({ onSubmit }: FormScreenProps) {
 
   return (
     <form onSubmit={handleSubmit}>
-      <div>
-        <label htmlFor="tokenAddress" className="text-sm font-bold">
-          Token Address
-        </label>
-        <select
-          required
-          className="mt-1"
-          name="tokenAddress"
-          defaultValue={V2_CONTRACT_ADDRESS}
-        >
-          {V1_CONTRACT_ADDRESS && (
-            <option value={V1_CONTRACT_ADDRESS}>V1 Artwork</option>
-          )}
-          <option value={V2_CONTRACT_ADDRESS}>V2 Artwork</option>
-        </select>
-      </div>
       <div className="mt-2">
         <label htmlFor="tokenId" className="text-sm font-bold">
           Layer Token ID
@@ -135,13 +128,13 @@ function FormScreen({ onSubmit }: FormScreenProps) {
           id="ipfsGatewayURL"
           name="ipfsGatewayURL"
           className="mt-1"
-          placeholder="https://ipfs.io"
+          placeholder="https://ipfs.filebase.io"
           defaultValue={getCustomIPFSGateway()}
         />
       </div>
       <button
         disabled={state === 'loading'}
-        className="btn btn-black w-full mt-4"
+        className="btn-primary w-full mt-4"
       >
         Find Token
       </button>
@@ -206,9 +199,14 @@ function ChangeModal({
     if (changedControlsLeverIds.length === 0)
       return setState({ error: "Values haven't been changed." });
 
+    if (!walletClient) {
+      return setState({ error: 'Wallet not connected.' });
+    }
+
     const contract = getContract({
       address: tokenAddress,
-      abi: tokenAddress === V1_CONTRACT_ADDRESS ? v1Abi : v2Abi,
+      abi: getAbiForAddress(tokenAddress),
+      client: walletClient,
     });
 
     try {
@@ -239,7 +237,8 @@ function ChangeModal({
 
     const contract = getContract({
       address: tokenAddress,
-      abi: tokenAddress === V1_CONTRACT_ADDRESS ? v1Abi : v2Abi,
+      abi: getAbiForAddress(tokenAddress),
+      client: publicClient,
     });
 
     const controlTokenValues = await contract.read.getControlToken([
@@ -298,9 +297,16 @@ function ChangeModal({
       onClose={onClose}
     >
       {imageSrc ? (
-        <img src={imageSrc} alt={title} className="max-w-72 max-h-48 mx-auto" />
+        <div className="relative mx-auto w-72 h-48">
+          <Image
+            src={imageSrc}
+            alt={title || 'Layer Artwork'}
+            fill
+            className="object-contain"
+          />
+        </div>
       ) : (
-        <div className="size-48 bg-grey2 mx-auto rounded animate-pulse" />
+        <div className="w-72 h-48 bg-grey2 mx-auto rounded animate-pulse" />
       )}
       <form onSubmit={handleSubmit} className="space-y-3 mt-5">
         {controls.map((control, index) =>
@@ -348,7 +354,7 @@ function ChangeModal({
         )}
         <button
           disabled={state === 'loading'}
-          className="btn btn-black w-full !mt-4"
+          className="btn-primary w-full !mt-4"
         >
           Update Layer
         </button>

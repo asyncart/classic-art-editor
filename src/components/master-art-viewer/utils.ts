@@ -6,8 +6,13 @@ import {
   LayerTransformationProperties,
 } from '@/types/shared';
 import { fetchIpfs } from '@/utils/ipfs';
+import { publicClient } from '@/utils/rpcClient';
 import seedrandom from 'seedrandom';
-import { getContract } from 'wagmi/actions';
+import {
+  getTimeStateIndex,
+  resolveTimedProperties,
+} from '@/utils/artwork-time';
+import { getContract } from 'viem';
 
 export async function getMasterArtSize(uri: string) {
   const imageResponse = await fetchIpfs(uri);
@@ -41,6 +46,10 @@ export async function getLayersFromMetadata(
   getLayerControlTokenValue: ReturnType<
     typeof createGetLayerControlTokenValueFn
   >,
+  timeContext: { now: Date; utcOffsetSeconds: number } = {
+    now: new Date(),
+    utcOffsetSeconds: 0,
+  },
 ) {
   const layers: {
     id: string;
@@ -56,13 +65,33 @@ export async function getLayersFromMetadata(
     let state = layer;
 
     while ('states' in state) {
-      const activeStateIndex = await getActiveStateIndex(
+      let activeStateIndex = await getActiveStateIndex(
         state,
         getLayerControlTokenValue,
+        timeContext,
       );
 
+      // Match the original backend's correction for early single-layer
+      // sunrise/sunset pieces (models/Art.js:isBrokenSunriseSunset).
+      const options = state.states.options;
+      if (
+        metadataLayers.length === 1 &&
+        state === layer &&
+        'time' in state.states &&
+        state.states.time.type === 'HOUR_OF_DAY' &&
+        (options[2] as { label?: string })?.label === 'Sunset' &&
+        (options[3] as { label?: string })?.label === 'Sunrise'
+      ) {
+        if (activeStateIndex === 2) activeStateIndex = 3;
+        else if (activeStateIndex === 3) activeStateIndex = 2;
+      }
+      if (!options[activeStateIndex]) {
+        throw new Error(
+          `Missing state ${activeStateIndex} in layer ${layer.id}`,
+        );
+      }
       // @ts-ignore
-      state = state.states.options[activeStateIndex];
+      state = options[activeStateIndex];
     }
 
     // @ts-ignore
@@ -80,7 +109,11 @@ export async function getLayersFromMetadata(
       id: layer.id,
       anchor,
       activeStateURI: uri,
-      transformationProperties,
+      transformationProperties: resolveTimedProperties(
+        transformationProperties,
+        timeContext.now,
+        timeContext.utcOffsetSeconds,
+      ) as LayerTransformationProperties,
     });
   }
 
@@ -94,6 +127,7 @@ async function getActiveStateIndex(
   getLayerControlTokenValue: ReturnType<
     typeof createGetLayerControlTokenValueFn
   >,
+  timeContext: { now: Date; utcOffsetSeconds: number },
 ): Promise<number> {
   if ('token-id' in layer.states) {
     return getLayerControlTokenValue(
@@ -136,25 +170,11 @@ async function getActiveStateIndex(
   }
 
   if ('time' in layer.states) {
-    const date = new Date();
-    const measureValue =
-      {
-        SECONDS: date.getTime() / 1000,
-        MONTH: date.getUTCMonth(),
-        HOUR_OF_DAY: date.getUTCHours(),
-        DAY_OF_MONTH: date.getUTCDate() - 1,
-        DAY_OF_YEAR:
-          (Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()) -
-            Date.UTC(date.getUTCFullYear(), 0, 0)) /
-          86_400_000,
-      }[layer.states.time.type] || 0;
-
-    const { handler } = layer.states.time;
-    return handler.type === 'MODULO'
-      ? measureValue % (handler.max_bound_inclusive + 1)
-      : handler.rules.find(
-          (ruleSet) => measureValue >= ruleSet[0] && measureValue <= ruleSet[1],
-        )?.[2] || 0;
+    return getTimeStateIndex(
+      layer.states.time,
+      timeContext.now,
+      timeContext.utcOffsetSeconds,
+    );
   }
 
   return 0;
@@ -165,26 +185,19 @@ export function createGetLayerControlTokenValueFn(
   unmintedTokenValuesMap: NonNullable<
     MasterArtNFTMetadata['async-attributes']
   >['unminted-token-values'],
+  controlOverrides: Record<string, number> = {},
+  options: { strict?: boolean } = {},
 ) {
   const cache: { [layerTokenId: string]: readonly bigint[] } = {};
   return async (relativeLayerTokenId: number, leverId: number) => {
     const layerTokenId = masterTokenId + relativeLayerTokenId;
+
+    if (controlOverrides[`${layerTokenId}-${leverId}`] !== undefined) {
+      return controlOverrides[`${layerTokenId}-${leverId}`];
+    }
+
     if (cache[layerTokenId])
       return Number(cache[layerTokenId][2 + leverId * 3]);
-
-    const v2contract = getContract({
-      address: V2_CONTRACT_ADDRESS,
-      abi: v2Abi,
-    });
-
-    const v2LayerControlTokens = await v2contract.read
-      .getControlToken([BigInt(layerTokenId)])
-      .catch(() => null);
-
-    if (v2LayerControlTokens) {
-      cache[layerTokenId] = v2LayerControlTokens;
-      return Number(v2LayerControlTokens[2 + leverId * 3]);
-    }
 
     // There are only 348 tokens [0 - 347] on the v1 contract and it only exists in production
     // Also V2 master pieces can have layers on v1 contract (e.g. master tokenId 23)
@@ -192,6 +205,7 @@ export function createGetLayerControlTokenValueFn(
       const v1contract = getContract({
         address: V1_CONTRACT_ADDRESS,
         abi: v1Abi,
+        client: publicClient,
       });
 
       const v1LayerControlTokens = await v1contract.read
@@ -204,7 +218,29 @@ export function createGetLayerControlTokenValueFn(
       }
     }
 
+    const v2contract = getContract({
+      address: V2_CONTRACT_ADDRESS,
+      abi: v2Abi,
+      client: publicClient,
+    });
+
+    const v2LayerControlTokens = await v2contract.read
+      .getControlToken([BigInt(layerTokenId)])
+      .catch(() => null);
+
+    if (v2LayerControlTokens) {
+      cache[layerTokenId] = v2LayerControlTokens;
+      return Number(v2LayerControlTokens[2 + leverId * 3]);
+    }
+
     // If the layer wasn't minted, take the default/static value.
-    return unmintedTokenValuesMap?.[relativeLayerTokenId][2 + leverId * 3] || 0;
+    const fallback =
+      unmintedTokenValuesMap?.[relativeLayerTokenId]?.[2 + leverId * 3];
+    if (options.strict && fallback === undefined) {
+      throw new Error(
+        'Unable to read the recorded music controls. Please retry.',
+      );
+    }
+    return fallback ?? 0;
   };
 }
